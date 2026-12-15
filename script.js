@@ -46,12 +46,15 @@ const assets = {
   pauseMenuBg: new Image(),
   continueBtn: new Image(),
   refuseBtn: new Image(),
+  speech: new Image(),
+  itemSpot: new Image(),
   // --- Final Level & Ending Assets ---
   injectionBg: new Image(),
   bossfightBg: new Image(),
   ufoSprite: new Image(),
   bossSprite: new Image(),
   bossLaser: new Image(),
+  bossBullet: new Image(),
   miniLaser: new Image(),
   gotSickBg: new Image(),
   egoDeathBg: new Image(),
@@ -96,12 +99,15 @@ assets.mushroomCounter.src = 'assets/ui/Shroom_Counter.png';
 assets.pauseMenuBg.src = 'assets/ui/Pause.png';
 assets.continueBtn.src = 'assets/ui/Continue.png';
 assets.eatenBg.src = 'assets/backgrounds/Eaten.png';
+assets.speech.src = 'assets/ui/Speech.png';
+assets.itemSpot.src = 'assets/ui/Item_Spot.png';
 // Final Level & Ending Asset Paths
 assets.injectionBg.src = 'assets/backgrounds/Injection.png';
 assets.bossfightBg.src = 'assets/backgrounds/Bossfight.png';
 assets.ufoSprite.src = 'assets/sprites/UFO.png';
 assets.bossSprite.src = 'assets/sprites/Boss.png';
 assets.bossLaser.src = 'assets/items/bossLaser.png';
+assets.bossBullet.src = 'assets/items/Big_Bullet.png';
 assets.miniLaser.src = 'assets/items/miniLaser.png';
 assets.gotSickBg.src = 'assets/backgrounds/Got_Sick.png';
 assets.egoDeathBg.src = 'assets/backgrounds/Ego_Death.png';
@@ -141,6 +147,14 @@ function getStartButtonRect() {
   return { x, y, w, h };
 }
 
+const EGO_COLS = 2;
+const EGO_ROWS = 2;
+const EGO_TOTAL_FRAMES = 4;
+const EGO_FRAME_SPEED = 4; // Frames between animation steps
+
+let egoFrameIndex = 0;
+let egoFrameTimer = 0;
+
 // --- Intro Fade State ---
 let introFadeAlpha = 0;
 let isFadingIntoIntro = false;
@@ -166,18 +180,35 @@ const BOSS_COLS = 2;
 const BOSS_ROWS = 2;
 const BOSS_TOTAL_FRAMES = 4;
 const BOSS_FRAME_SPEED = 2;
+const BOSSFIGHT_SCROLL_SPEED = 24;
+const UFO_MIN_Y = 150;
 
 let bossFrameIndex = 0;
 let bossFrameTimer = 0;
+let bossfightBgScroll = 0;
 
-const ufo = { x: 240, y: 200, w: 500, h: 300, speed: 24 };
-const boss = { x: 1020, y: 140, w: 1000, h: 900, minY: 0, maxY: 480, speed: 12, dir: 1 };
-const UFO_MAX_LIVES = 3;
-const UFO_INVULN_FRAMES = 90;  // 1.5s invulnerability after taking a hit
-const UFO_FLASH_FRAMES = 30;   // 0.5s red hit flash
+const ufo = { x: 140, y: 160, w: 400, h: 230, speed: 24 };
+const boss = {
+  x: 1400,
+  y: 140,
+  w: 800,
+  h: 650,
+  patrolX: 1250,
+  centerX: 780,
+  centerY: 310,
+  minY: 0,
+  maxY: 400,
+  speed: 10,
+  dir: 1,
+};
+const UFO_MAX_LIVES = 9;
+const UFO_INVULN_FRAMES = 120;  // 2s invulnerability after taking a hit
+const UFO_FLASH_FRAMES = 60;    // 1s red hit flash
 const BOSS_MAX_HP = 90;
-const MINI_LASER_INTERVAL = 10; // 6 lasers/sec at 60 FPS
-const BOSS_CYCLE_FRAMES = 120; // 2s off / 2s laser active at 60 FPS
+const MINI_LASER_INTERVAL = 10; // Cooldown frames between player shots
+const BOSS_PATROL_DURATION_FRAMES = 240; // 4s patrol + bullet shooting before moving to center
+const BOSS_BULLET_INTERVAL = 36; // Frames between boss bullets during patrol
+const BOSS_LASER_DURATION_FRAMES = 90; // ~1.5s vibrating laser burst at 60 FPS
 const EGO_MENU_DELAY_FRAMES = 180; // 3s at 60 FPS
 
 let ufoLives = UFO_MAX_LIVES;
@@ -190,9 +221,17 @@ let bossHp = BOSS_MAX_HP;
 let bossDefeated = false;
 let egoFadeAlpha = 0;
 let miniLaserTimer = 0;
-let bossLaserTimer = 0;
-let bossLaserActive = false;
 let miniLasers = [];
+
+let bossPhase = 'patrol'; // 'patrol' | 'move_center' | 'laser_burst'
+let bossPhaseTimer = 0;
+let bossBulletTimer = 0;
+let bossBullets = [];
+let bossLaserActive = false;
+let bossShakeX = 0;
+let bossShakeY = 0;
+let laserShakeX = 0;
+let laserShakeY = 0;
 
 let egoTimer = 0;
 let egoMenuAlpha = 0;
@@ -215,9 +254,11 @@ function getUfoHitbox() {
 function getBossLaserRect() {
   const laserW = 1000;
   const laserH = 350;
+  const drawBossX = boss.x + bossShakeX;
+  const drawBossY = boss.y + bossShakeY;
   return {
-    x: boss.x - laserW,
-    y: boss.y + boss.h / 2 - laserH / 2,
+    x: drawBossX - laserW + laserShakeX,
+    y: drawBossY + boss.h / 2 - laserH / 2 + laserShakeY,
     w: laserW,
     h: laserH,
   };
@@ -245,16 +286,39 @@ function getBossLaserHitbox() {
   };
 }
 
+function spawnBossBullet() {
+  const bulletW = 150;
+  const bulletH = 100;
+  const startX = boss.x + boss.w * 0.18;
+  const startY = boss.y + boss.h * 0.52 - bulletH / 2;
+  const targetX = ufo.x + ufo.w * 0.5;
+  const targetY = ufo.y + ufo.h * 0.5;
+  const dx = targetX - startX;
+  const dy = targetY - startY;
+  const dist = Math.hypot(dx, dy) || 1;
+  const speed = 13;
+
+  bossBullets.push({
+    x: startX,
+    y: startY,
+    w: bulletW,
+    h: bulletH,
+    vx: (dx / dist) * speed,
+    vy: (dy / dist) * speed,
+  });
+}
+
 function resetBossfight() {
+  bossfightBgScroll = 0;
   ufo.x = 240;
-  ufo.y = 200;
+  ufo.y = UFO_MIN_Y;
   ufoLives = UFO_MAX_LIVES;
   ufoInvulnTimer = 0;
   ufoHitFlashTimer = 0;
   ufoDefeated = false;
   gotSickFadeAlpha = 0;
 
-  boss.x = 1020;
+  boss.x = boss.patrolX;
   boss.y = 140;
   boss.dir = 1;
   bossFrameIndex = 0;
@@ -263,9 +327,18 @@ function resetBossfight() {
   bossDefeated = false;
   egoFadeAlpha = 0;
   miniLaserTimer = 0;
-  bossLaserTimer = 0;
-  bossLaserActive = false;
   miniLasers = [];
+
+  bossPhase = 'patrol';
+  bossPhaseTimer = 0;
+  bossBulletTimer = 0;
+  bossBullets = [];
+  bossLaserActive = false;
+  bossShakeX = 0;
+  bossShakeY = 0;
+  laserShakeX = 0;
+  laserShakeY = 0;
+
   egoTimer = 0;
   egoMenuAlpha = 0;
 }
@@ -288,7 +361,7 @@ let itemTimer = 0;
 let fadeAlpha = 0;
 
 // === MAZE MUSHROOM COUNTER STATE ===
-const counterBox = { x: 1700, y: 30, w: 120, h: 120 };
+const counterBox = { x: 1700, y: 30, w: 200, h: 200 };
 let mushroomCount = 10;
 let mushroomTimer = 0;
 const MUSHROOM_INTERVAL_FRAMES = 300; // 5 seconds at 60 FPS
@@ -302,10 +375,12 @@ function isNearSpeechBubble() {
   return Math.sqrt(dx * dx + dy * dy) < 130;
 }
 
-// === BONE ITEM STATE ===
+// === ITEM SPOT & BONE ITEM STATE ===
+const itemSpotObj = { x: 1780, y: 250, w: 120, h: 120 };
+
 let boneItem = {
-  x: 1790, y: 180, w: 80, h: 80,
-  isDragging: true,
+  x: 1790, y: 260, w: 100, h: 100,
+  isDragging: false,
   isDropped: false,
   timer: 0,
   activeDog: null
@@ -487,6 +562,14 @@ function getBubbleRect(entity) {
   };
 }
 
+function isNearEntity(entity, range = 220) {
+  const px = player.x + player.w / 2;
+  const py = player.y + player.h / 2;
+  const ex = entity.x + entity.w / 2;
+  const ey = entity.y + entity.h / 2;
+  return Math.hypot(px - ex, py - ey) <= range;
+}
+
 const road = { x: 600, y: 400, w: 300, h: 1080 };
 const alley = { x: 700, y: 440, w: 1220, h: 160 };
 
@@ -507,8 +590,8 @@ const yesHit = { x: yesBtn.x - 50, y: yesBtn.y - 100, w: yesBtn.w + 200, h: yesB
 const noHit = { x: noBtn.x - 50, y: noBtn.y - 100, w: noBtn.w + 200, h: noBtn.h + 200 };
 
 // === PARADISE ===
-const paradisePlayer = { x: 960, y: 700, speed: 8, w: 100, h: 100 };
-let clouds = [];
+const paradisePlayer = { x: 960, y: 700, speed: 16, w: 100, h: 100 };
+let clouds = {speed: 24};
 let paradiseScroll = 0;
 
 function resetParadise() {
@@ -526,12 +609,12 @@ function resetTJunction() {
 }
 
 // === LEVEL 2 (MAZE) SETUP ===
-const mazePlayer = { x: 1550, y: 950, speed: 5, w: 100, h: 100 };
+const mazePlayer = { x: 1550, y: 950, speed: 8, w: 100, h: 100 };
 const mazeExit = { x: 500, y: 330, w: 180, h: 150 };
 
 let dogs = [
-  { x: 200, y: 300, w: 100, h: 200, minY: 100, maxY: 600, speed: 3, dir: 1 },
-  { x: 950, y: 500, w: 100, h: 200, minY: 0, maxY: 900, speed: 4, dir: -1 }
+  { x: 200, y: 300, w: 100, h: 200, minY: 100, maxY: 600, speed: 6, dir: 1 },
+  { x: 950, y: 500, w: 100, h: 200, minY: 0, maxY: 900, speed: 6, dir: -1 }
 ];
 
 const mazeWalls = [
@@ -578,7 +661,7 @@ function resetMaze() {
     { x: 950, y: 500, w: 100, h: 200, minY: 0, maxY: 900, speed: 4, dir: -1 }
   ];
   boneItem.x = 1790;
-  boneItem.y = 180;
+  boneItem.y = 260;
   boneItem.isDragging = false;
   boneItem.isDropped = false;
   boneItem.timer = 0;
@@ -628,13 +711,37 @@ function restartCurrentState() {
   }
 }
 
+function getCanvasCoords(e, canvasEl) {
+  const rect = canvasEl.getBoundingClientRect();
+  const canvasRatio = canvasEl.width / canvasEl.height;
+  const rectRatio = rect.width / rect.height;
+
+  let drawW = rect.width;
+  let drawH = rect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (rectRatio > canvasRatio) {
+    drawW = rect.height * canvasRatio;
+    offsetX = (rect.width - drawW) / 2;
+  } else if (rectRatio < canvasRatio) {
+    drawH = rect.width / canvasRatio;
+    offsetY = (rect.height - drawH) / 2;
+  }
+
+  const localX = e.clientX - rect.left - offsetX;
+  const localY = e.clientY - rect.top - offsetY;
+
+  return {
+    mx: (localX / drawW) * canvasEl.width,
+    my: (localY / drawH) * canvasEl.height,
+  };
+}
+
 // === CLICK HANDLER ===
+// Replace the old rect/scaleX/scaleY/mx/my lines at the top of this listener:
 canvas.addEventListener('click', (e) => {
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-  const mx = (e.clientX - rect.left) * scaleX;
-  const my = (e.clientY - rect.top) * scaleY;
+  const { mx, my } = getCanvasCoords(e, canvas);
 
   for (const key in buttons) {
     if (key === 'menu' && gameState === 'ego_death' && egoMenuAlpha < 0.2) {
@@ -648,13 +755,13 @@ canvas.addEventListener('click', (e) => {
   }
 
   if (!isPaused && gameState === 'alley') {
-    if (mx >= yesHit.x && mx <= yesHit.x + yesHit.w &&
-        my >= yesHit.y && my <= yesHit.y + yesHit.h) {
+    if (mx >= yesBtn.x && mx <= yesBtn.x + yesBtn.w &&
+        my >= yesBtn.y && my <= yesBtn.y + yesBtn.h) {
       resetParadise();
       gameState = 'paradise';
     }
-    if (mx >= noHit.x && mx <= noHit.x + noHit.w &&
-        my >= noHit.y && my <= noHit.y + noHit.h) {
+    if (mx >= noBtn.x && mx <= noBtn.x + noBtn.w &&
+        my >= noBtn.y && my <= noBtn.y + noBtn.h) {
       gameState = 'end_no';
     }
   }
@@ -708,7 +815,7 @@ function handleButton(name) {
       break;
     case 'candyExit':
       isPaused = false;
-    //   player.y += 200;
+      //   player.y += 200;
       gameState = 'tjunction';
       break;
     case 'comeDown':
@@ -766,7 +873,7 @@ function update() {
   }
 
   if (gameState === 'injection') {
-    injectionFadeOutAlpha += 0.016;
+    injectionFadeOutAlpha += 0.005;
     if (injectionFadeOutAlpha >= 1) {
       injectionFadeOutAlpha = 0;
       startBossfight();
@@ -774,6 +881,8 @@ function update() {
   }
 
   if (gameState === 'bossfight') {
+    bossfightBgScroll = (bossfightBgScroll + BOSSFIGHT_SCROLL_SPEED) % 1920;
+
     if (ufoDefeated) {
       gotSickFadeAlpha += 0.015;
       if (gotSickFadeAlpha >= 1) {
@@ -786,6 +895,7 @@ function update() {
     if (!bossDefeated) {
       if (ufoInvulnTimer > 0) ufoInvulnTimer--;
       if (ufoHitFlashTimer > 0) ufoHitFlashTimer--;
+      if (miniLaserTimer > 0) miniLaserTimer--;
 
       if (keys['ArrowUp']) ufo.y -= ufo.speed;
       if (keys['ArrowDown']) ufo.y += ufo.speed;
@@ -793,7 +903,7 @@ function update() {
       if (keys['ArrowRight']) ufo.x += ufo.speed;
 
       ufo.x = Math.max(0, Math.min(1920 - ufo.w, ufo.x));
-      ufo.y = Math.max(0, Math.min(1080 - ufo.h, ufo.y));
+      ufo.y = Math.max(UFO_MIN_Y, Math.min(1080 - ufo.h, ufo.y));
 
       // Animate 2x2 (4-frame) boss sprite sheet
       bossFrameTimer++;
@@ -802,20 +912,73 @@ function update() {
         bossFrameIndex = (bossFrameIndex + 1) % BOSS_TOTAL_FRAMES;
       }
 
-      // Boss moves up and down on the right side
-      boss.y += boss.speed * boss.dir;
-      if (boss.y <= boss.minY) {
-        boss.y = boss.minY;
-        boss.dir = 1;
-      } else if (boss.y >= boss.maxY) {
-        boss.y = boss.maxY;
-        boss.dir = -1;
+      // Boss loop: patrol up/down shooting bullets -> move to middle -> vibrate with laser for ~1.5s
+      bossShakeX = 0;
+      bossShakeY = 0;
+      laserShakeX = 0;
+      laserShakeY = 0;
+      bossPhaseTimer++;
+
+      if (bossPhase === 'patrol') {
+        bossLaserActive = false;
+        boss.x += (boss.patrolX - boss.x) * 0.15;
+        boss.y += boss.speed * boss.dir;
+        if (boss.y <= boss.minY) {
+          boss.y = boss.minY;
+          boss.dir = 1;
+        } else if (boss.y >= boss.maxY) {
+          boss.y = boss.maxY;
+          boss.dir = -1;
+        }
+
+        bossBulletTimer++;
+        if (bossBulletTimer >= BOSS_BULLET_INTERVAL) {
+          bossBulletTimer = 0;
+          spawnBossBullet();
+        }
+
+        if (bossPhaseTimer >= BOSS_PATROL_DURATION_FRAMES) {
+          bossPhase = 'move_center';
+          bossPhaseTimer = 0;
+          bossBulletTimer = 0;
+        }
+      } else if (bossPhase === 'move_center') {
+        bossLaserActive = false;
+        const dx = boss.centerX - boss.x;
+        const dy = boss.centerY - boss.y;
+        boss.x += dx * 0.14;
+        boss.y += dy * 0.14;
+
+        if (Math.hypot(dx, dy) < 16 || bossPhaseTimer >= 45) {
+          boss.x = boss.centerX;
+          boss.y = boss.centerY;
+          bossPhase = 'laser_burst';
+          bossPhaseTimer = 0;
+          bossLaserActive = true;
+        }
+      } else if (bossPhase === 'laser_burst') {
+        bossLaserActive = true;
+        bossShakeX = (Math.random() - 0.5) * 20;
+        bossShakeY = (Math.random() - 0.5) * 20;
+        laserShakeX = (Math.random() - 0.5) * 26;
+        laserShakeY = (Math.random() - 0.5) * 26;
+
+        if (bossPhaseTimer >= BOSS_LASER_DURATION_FRAMES) {
+          bossLaserActive = false;
+          bossShakeX = 0;
+          bossShakeY = 0;
+          laserShakeX = 0;
+          laserShakeY = 0;
+          bossPhase = 'patrol';
+          bossPhaseTimer = 0;
+          bossBulletTimer = 0;
+        }
       }
 
-      // Player shoots mini lasers
-      miniLaserTimer++;
-      if (miniLaserTimer >= MINI_LASER_INTERVAL) {
-        miniLaserTimer = 0;
+      // Player shoots when pressing Space
+      const wantsToShoot = Boolean(keys[' '] || keys['Spacebar']);
+      if (wantsToShoot && miniLaserTimer <= 0) {
+        miniLaserTimer = MINI_LASER_INTERVAL;
         miniLasers.push({
           x: ufo.x + ufo.w,
           y: ufo.y + ufo.h / 2 - 14,
@@ -825,39 +988,65 @@ function update() {
         });
       }
 
-      // Boss shoots a 2-second laser every other 2 seconds
-      bossLaserTimer++;
-      const cyclePos = bossLaserTimer % (BOSS_CYCLE_FRAMES * 2);
-      bossLaserActive = cyclePos >= BOSS_CYCLE_FRAMES;
+   const bossHitbox = getBossHitbox();
+const remainingLasers = [];
+for (const laser of miniLasers) {
+  laser.x += laser.speed;
 
-      const bossHitbox = getBossHitbox();
-      const remainingLasers = [];
-      for (const laser of miniLasers) {
-        laser.x += laser.speed;
-        if (rectsOverlap(laser, bossHitbox)) {
-          bossHp--;
-          if (bossHp <= 0) {
-            bossHp = 0;
-            bossDefeated = true;
-            bossLaserActive = false;
-            miniLasers = [];
-            break;
-          }
-          continue;
-        }
-        if (laser.x <= 1920) {
-          remainingLasers.push(laser);
-        }
-      }
-      if (bossDefeated) return;
-      miniLasers = remainingLasers;
+  // Check collision against boss bullets first so shots destroy incoming bullets
+  let hitBullet = false;
+  for (let i = bossBullets.length - 1; i >= 0; i--) {
+    if (rectsOverlap(laser, bossBullets[i])) {
+      bossBullets.splice(i, 1);
+      hitBullet = true;
+      break;
+    }
+  }
+  if (hitBullet) {
+    continue;
+  }
+
+  if (rectsOverlap(laser, bossHitbox)) {
+    bossHp--;
+    if (bossHp <= 0) {
+      bossHp = 0;
+      bossDefeated = true;
+      bossLaserActive = false;
+      miniLasers = [];
+      bossBullets = [];
+      break;
+    }
+    continue;
+  }
+  if (laser.x <= 1920) {
+    remainingLasers.push(laser);
+  }
+}
+if (bossDefeated) return;
+miniLasers = remainingLasers;
 
       const ufoHitbox = getUfoHitbox();
       const bossLaserHitbox = getBossLaserHitbox();
 
+      const remainingBullets = [];
+      let hitBossBullet = false;
+      for (const bullet of bossBullets) {
+        bullet.x += bullet.vx;
+        bullet.y += bullet.vy;
+        if (rectsOverlap(bullet, ufoHitbox)) {
+          hitBossBullet = true;
+          continue;
+        }
+        if (bullet.x + bullet.w >= 0 && bullet.x <= 1920 &&
+            bullet.y + bullet.h >= 0 && bullet.y <= 1080) {
+          remainingBullets.push(bullet);
+        }
+      }
+      bossBullets = remainingBullets;
+
       const hitBossBody = rectsOverlap(ufoHitbox, bossHitbox);
       const hitBossLaser = bossLaserActive && rectsOverlap(ufoHitbox, bossLaserHitbox);
-      if ((hitBossBody || hitBossLaser) && ufoInvulnTimer <= 0) {
+      if ((hitBossBody || hitBossLaser || hitBossBullet) && ufoInvulnTimer <= 0) {
         ufoLives--;
         ufoHitFlashTimer = UFO_FLASH_FRAMES;
         ufoInvulnTimer = UFO_INVULN_FRAMES;
@@ -867,6 +1056,7 @@ function update() {
           ufoDefeated = true;
           bossLaserActive = false;
           miniLasers = [];
+          bossBullets = [];
         }
       }
     } else {
@@ -879,11 +1069,17 @@ function update() {
   }
 
   if (gameState === 'ego_death') {
-    egoTimer++;
-    if (egoTimer >= EGO_MENU_DELAY_FRAMES) {
-      egoMenuAlpha = Math.min(1, egoMenuAlpha + 0.015);
-    }
+  egoTimer++;
+  if (egoTimer >= EGO_MENU_DELAY_FRAMES) {
+    egoMenuAlpha = Math.min(1, egoMenuAlpha + 0.015);
   }
+
+  egoFrameTimer++;
+  if (egoFrameTimer >= EGO_FRAME_SPEED) {
+    egoFrameTimer = 0;
+    egoFrameIndex = (egoFrameIndex + 1) % EGO_TOTAL_FRAMES;
+  }
+}
 
   if (gameState === 'tjunction') {
     let newX = player.x;
@@ -915,7 +1111,8 @@ function update() {
   }
 
   // === LEVEL 2: MAZE UPDATE ===
-  if (gameState === 'maze') {
+  // Mushroom counter pauses automatically when gameState shifts to 'scraps'
+  if (gameState === 'maze' && !isPaused) {
     if (mushroomCount > 0) {
       mushroomTimer++;
       if (mushroomTimer >= MUSHROOM_INTERVAL_FRAMES) {
@@ -1061,12 +1258,26 @@ function draw() {
       ctx.drawImage(assets.candyTJunction, candy.x, candy.y, candy.w, candy.h);
       ctx.drawImage(assets.doobieTJunction, doobie.x, doobie.y, doobie.w, doobie.h);
       ctx.drawImage(assets.playerTJunction, player.x, player.y, player.w, player.h);
-      const candyBubble = getBubbleRect(candy);
-      const doobieBubble = getBubbleRect(doobie);
-      setButtons([
-        { name: 'candyBubble', ...makeBtn(assets.speechBubble, candyBubble.x, candyBubble.y, candyBubble.w, candyBubble.h) },
-        { name: 'doobieBubble', ...makeBtn(assets.speechBubble, doobieBubble.x, doobieBubble.y, doobieBubble.w, doobieBubble.h) },
-      ]);
+
+      const tjunctionButtons = [];
+
+      if (isNearEntity(candy)) {
+        const candyBubble = getBubbleRect(candy);
+        tjunctionButtons.push({
+          name: 'candyBubble',
+          ...makeBtn(assets.speech, candyBubble.x, candyBubble.y, candyBubble.w, candyBubble.h),
+        });
+      }
+
+      if (isNearEntity(doobie)) {
+        const doobieBubble = getBubbleRect(doobie);
+        tjunctionButtons.push({
+          name: 'doobieBubble',
+          ...makeBtn(assets.speech, doobieBubble.x, doobieBubble.y, doobieBubble.w, doobieBubble.h),
+        });
+      }
+
+      setButtons(tjunctionButtons);
       drawButtons();
       break;
     }
@@ -1080,8 +1291,8 @@ function draw() {
     case 'alley':
       setButtons([]);
       ctx.drawImage(assets.alleyBg, 0, 0, 1920, 1080);
-      ctx.drawImage(assets.yesBtn, yesBtn.x= 600, yesBtn.y= 900, yesBtn.w=300, yesBtn.h= 100);
-      ctx.drawImage(assets.noBtn, noBtn.x= 1100, noBtn.y= 900, noBtn.w=300, noBtn.h= 100);
+      ctx.drawImage(assets.yesBtn, yesBtn.x = 600, yesBtn.y = 900, yesBtn.w = 300, yesBtn.h = 100);
+      ctx.drawImage(assets.noBtn, noBtn.x = 1100, noBtn.y = 900, noBtn.w = 300, noBtn.h = 100);
       break;
 
     case 'end_no':
@@ -1116,7 +1327,7 @@ function draw() {
         vCol * SPRITE_W, vRow * SPRITE_H, SPRITE_W, SPRITE_H,
         paradisePlayer.x, paradisePlayer.y, SPRITE_W, SPRITE_H
       );
-      setButtons([{ name: 'comeDown', ...makeBtn(assets.comeDownBtn, 860, 750) }]);
+      setButtons([{ name: 'comeDown', ...makeBtn(assets.comeDownBtn, 100, 30) }]);
       drawButtons();
       break;
 
@@ -1143,10 +1354,10 @@ function draw() {
       // Draw Mushroom Counter in top-right with count at bottom-left of counter
       ctx.drawImage(assets.mushroomCounter, counterBox.x, counterBox.y, counterBox.w, counterBox.h);
       ctx.save();
-      ctx.fillStyle = '#fff';
-      ctx.strokeStyle = '#000';
+      ctx.fillStyle = '#f2fa00';
+      ctx.strokeStyle = '#fb00ff';
       ctx.lineWidth = 6;
-      ctx.font = 'bold 36px Arial';
+      ctx.font = ctx.font = "bold 60px 'GameHudFont', Arial, sans-serif";
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
       const numX = counterBox.x + 8;
@@ -1173,9 +1384,31 @@ function draw() {
 
       ctx.drawImage(assets.playerTJunction, mazePlayer.x, mazePlayer.y, mazePlayer.w, mazePlayer.h);
 
+      // Draw item spot behind the bone so the bone stands out before pickup
+      if (isImageReady(assets.itemSpot)) {
+        ctx.drawImage(assets.itemSpot, itemSpotObj.x, itemSpotObj.y, itemSpotObj.w, itemSpotObj.h);
+      } else {
+        ctx.save();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(
+          itemSpotObj.x + itemSpotObj.w / 2,
+          itemSpotObj.y + itemSpotObj.h / 2,
+          itemSpotObj.w / 2,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
       if (boneItem.timer > 0 || !boneItem.isDropped) {
         ctx.drawImage(assets.bone, boneItem.x, boneItem.y, boneItem.w, boneItem.h);
       }
+      
       break;
 
     case 'scraps':
@@ -1187,9 +1420,9 @@ function draw() {
     case 'snackScene':
       ctx.drawImage(assets.snackBg, 0, 0, 1920, 1080);
       if (mushroomCount <= 6) {
-        setButtons([{ name: 'noSnack', ...makeBtn(assets.noBtn, 860, 750, 200, 80) }]);
+        setButtons([{ name: 'noSnack', ...makeBtn(assets.noBtn, 1500, 850, 320, 160) }]);
       } else {
-        setButtons([{ name: 'yesSnack', ...makeBtn(assets.yesBtn, 860, 750, 200, 80) }]);
+        setButtons([{ name: 'yesSnack', ...makeBtn(assets.proceedBtn, 1500, 850, 320, 160) }]);
       }
       drawButtons();
       break;
@@ -1197,15 +1430,15 @@ function draw() {
     case 'eaten':
       ctx.drawImage(assets.eatenBg, 0, 0, 1920, 1080);
       setButtons([
-        { name: 'tryAgain', ...makeBtn(assets.tryAgainBtn, 1160, 450) },
-        { name: 'menu', ...makeBtn(assets.menuBtn, 1160, 700) },
+        { name: 'tryAgain', ...makeBtn(assets.tryAgainBtn, 1180, 450) },
+        { name: 'menu', ...makeBtn(assets.menuBtn, 1180, 700) },
       ]);
       drawButtons();
       break;
 
     case 'itemScreen2':
       ctx.drawImage(assets.itemScreen2Bg, 0, 0, 1920, 1080);
-      setButtons([{ name: 'toInjection', ...makeBtn(assets.proceedBtn, 860, 900, 200, 80) }]);
+      setButtons([{ name: 'toInjection', ...makeBtn(assets.thanksBtn, 1410, 680, 350, 140) }]);
       drawButtons();
       break;
 
@@ -1221,7 +1454,9 @@ function draw() {
     case 'bossfight': {
       setButtons([]);
       if (isImageReady(assets.bossfightBg)) {
-        ctx.drawImage(assets.bossfightBg, 0, 0, 1920, 1080);
+        const scrollX = ((bossfightBgScroll % 1920) + 1920) % 1920;
+        ctx.drawImage(assets.bossfightBg, -scrollX, 0, 1920, 1080);
+        ctx.drawImage(assets.bossfightBg, 1920 - scrollX, 0, 1920, 1080);
       } else {
         ctx.fillStyle = '#1b1630';
         ctx.fillRect(0, 0, 1920, 1080);
@@ -1234,6 +1469,15 @@ function draw() {
         } else {
           ctx.fillStyle = 'rgba(255, 40, 40, 0.85)';
           ctx.fillRect(bLaser.x, bLaser.y, bLaser.w, bLaser.h);
+        }
+      }
+
+      for (const bullet of bossBullets) {
+        if (isImageReady(assets.bossBullet)) {
+          ctx.drawImage(assets.bossBullet, bullet.x, bullet.y, bullet.w, bullet.h);
+        } else {
+          ctx.fillStyle = '#ff6d00';
+          ctx.fillRect(bullet.x, bullet.y, bullet.w, bullet.h);
         }
       }
 
@@ -1269,7 +1513,7 @@ function draw() {
         ctx.drawImage(
           assets.bossSprite,
           bCol * frameW, bRow * frameH, frameW, frameH,
-          boss.x, boss.y, boss.w, boss.h
+          boss.x + bossShakeX, boss.y + bossShakeY, boss.w, boss.h
         );
         ctx.restore();
       }
@@ -1282,9 +1526,9 @@ function draw() {
       ctx.save();
       ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
       ctx.fillRect(playerBarX, playerBarY, playerBarW, playerBarH);
-      ctx.fillStyle = '#43a047';
+      ctx.fillStyle = '#fff700';
       ctx.fillRect(playerBarX, playerBarY, playerBarW * (ufoLives / UFO_MAX_LIVES), playerBarH);
-      ctx.strokeStyle = '#fff';
+      ctx.strokeStyle = '#ff03d1';
       ctx.lineWidth = 3;
       ctx.strokeRect(playerBarX, playerBarY, playerBarW, playerBarH);
       for (let i = 1; i < UFO_MAX_LIVES; i++) {
@@ -1294,8 +1538,8 @@ function draw() {
         ctx.lineTo(segX, playerBarY + playerBarH);
         ctx.stroke();
       }
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 20px Arial';
+      ctx.fillStyle = '#00ff04';
+      ctx.font = ctx.font = "bold 40px 'GameHudFont', Arial, sans-serif";
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillText(`PLAYER (${ufoLives}/${UFO_MAX_LIVES})`, playerBarX, playerBarY + playerBarH + 6);
@@ -1309,13 +1553,13 @@ function draw() {
       ctx.save();
       ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
       ctx.fillRect(bossBarX, bossBarY, bossBarW, bossBarH);
-      ctx.fillStyle = '#e53935';
+      ctx.fillStyle = '#ff0400';
       ctx.fillRect(bossBarX, bossBarY, bossBarW * (bossHp / BOSS_MAX_HP), bossBarH);
-      ctx.strokeStyle = '#fff';
+      ctx.strokeStyle = '#2bff00';
       ctx.lineWidth = 3;
       ctx.strokeRect(bossBarX, bossBarY, bossBarW, bossBarH);
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 20px Arial';
+      ctx.fillStyle = '#ddff00';
+      ctx.font = ctx.font = "bold 40px 'GameHudFont', Arial, sans-serif";
       ctx.textAlign = 'right';
       ctx.textBaseline = 'top';
       ctx.fillText('BOSS', bossBarX + bossBarW, bossBarY + bossBarH + 6);
@@ -1336,30 +1580,43 @@ function draw() {
     case 'got_sick':
       ctx.drawImage(assets.gotSickBg, 0, 0, 1920, 1080);
       setButtons([
-        { name: 'tryAgain', ...makeBtn(assets.tryAgainBtn, 1100, 300) },
-        { name: 'menu', ...makeBtn(assets.menuBtn, 1100, 550) },
+        { name: 'tryAgain', ...makeBtn(assets.tryAgainBtn, 1150, 300) },
+        { name: 'menu', ...makeBtn(assets.menuBtn, 1150, 550) },
       ]);
       drawButtons();
       break;
 
-    case 'ego_death':
-      ctx.drawImage(assets.egoDeathBg, 0, 0, 1920, 1080);
-      setButtons([{ name: 'menu', ...makeBtn(assets.menuBtn, 860, 880) }]);
-      if (egoMenuAlpha > 0) {
-        ctx.save();
-        ctx.globalAlpha = egoMenuAlpha;
-        drawButtons();
-        ctx.restore();
-      } else {
-        buttons = {};
-      }
-      break;
+    case 'ego_death': {
+  if (isImageReady(assets.egoDeathBg)) {
+    const frameW = assets.egoDeathBg.naturalWidth / EGO_COLS;
+    const frameH = assets.egoDeathBg.naturalHeight / EGO_ROWS;
+    const eCol = egoFrameIndex % EGO_COLS;
+    const eRow = Math.floor(egoFrameIndex / EGO_COLS);
+
+    ctx.drawImage(
+      assets.egoDeathBg,
+      eCol * frameW, eRow * frameH, frameW, frameH,
+      0, 0, 1920, 1080
+    );
+  }
+
+  setButtons([{ name: 'menu', ...makeBtn(assets.menuBtn, 1480, 932.5, 330, 120) }]);
+  if (egoMenuAlpha > 0) {
+    ctx.save();
+    ctx.globalAlpha = egoMenuAlpha;
+    drawButtons();
+    ctx.restore();
+  } else {
+    buttons = {};
+  }
+  break;
+}
 
     case 'jail':
       ctx.drawImage(assets.jailBg, 0, 0, 1920, 1080);
       setButtons([
-        { name: 'tryAgain', ...makeBtn(assets.tryAgainBtn, 400, 900) },
-        { name: 'menu', ...makeBtn(assets.menuBtn, 1000, 900) },
+        { name: 'tryAgain', ...makeBtn(assets.tryAgainBtn, 1100, 350) },
+        { name: 'menu', ...makeBtn(assets.menuBtn, 1100, 600) },
       ]);
       drawButtons();
       break;
